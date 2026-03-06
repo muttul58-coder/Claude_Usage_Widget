@@ -1,31 +1,15 @@
-"""Anthropic API service for fetching usage data."""
+"""Local log-based usage tracking service."""
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
-import requests
-
-from .constants import (
-    API_BASE_URL,
-    HEADER_INPUT_TOKENS_LIMIT,
-    HEADER_INPUT_TOKENS_REMAINING,
-    HEADER_INPUT_TOKENS_RESET,
-    HEADER_OUTPUT_TOKENS_LIMIT,
-    HEADER_OUTPUT_TOKENS_REMAINING,
-    HEADER_OUTPUT_TOKENS_RESET,
-    HEADER_REQUESTS_LIMIT,
-    HEADER_REQUESTS_REMAINING,
-    HEADER_REQUESTS_RESET,
-    HEADER_TOKENS_LIMIT,
-    HEADER_TOKENS_REMAINING,
-    HEADER_TOKENS_RESET,
-)
+from .log_service import LogManager
 
 
 @dataclass
 class RateLimitInfo:
-    """Rate limit information from API headers."""
+    """Rate limit information from local logs."""
 
     requests_limit: int = 0
     requests_remaining: int = 0
@@ -92,86 +76,43 @@ class RateLimitInfo:
         return f"{usage_pct} 사용 | ↻ {reset}"
 
 
-class AnthropicAPIService:
-    """Service to interact with Anthropic API and fetch usage data."""
+class LocalLogService:
+    """Service to manage local usage logs without API calls."""
 
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-
-    def validate_key(self) -> tuple[bool, str]:
-        """Validate the API key by making a lightweight API call."""
-        try:
-            response = requests.post(
-                f"{API_BASE_URL}/v1/messages",
-                headers={
-                    "x-api-key": self.api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                },
-                json={
-                    "model": "claude-haiku-4-5-20251001",
-                    "max_tokens": 1,
-                    "messages": [{"role": "user", "content": "hi"}],
-                },
-                timeout=30,
-            )
-
-            if response.status_code == 200:
-                return True, "연결 성공"
-            elif response.status_code == 401:
-                return False, "잘못된 API 키입니다"
-            elif response.status_code == 403:
-                return False, "API 키 권한이 없습니다"
-            elif response.status_code == 429:
-                # Rate limited but key is valid
-                return True, "연결 성공 (속도 제한 중)"
-            else:
-                return False, f"API 오류: {response.status_code}"
-        except requests.exceptions.Timeout:
-            return False, "연결 시간 초과"
-        except requests.exceptions.ConnectionError:
-            return False, "연결 실패: 네트워크를 확인하세요"
-        except Exception as e:
-            return False, f"오류: {str(e)}"
+    def __init__(self, log_file: str):
+        self.log_manager = LogManager(log_file)
 
     def fetch_usage(self) -> Optional[RateLimitInfo]:
-        """Fetch current rate limit / usage info from API headers."""
+        """Fetch current usage info from local logs."""
         try:
-            response = requests.post(
-                f"{API_BASE_URL}/v1/messages",
-                headers={
-                    "x-api-key": self.api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                },
-                json={
-                    "model": "claude-haiku-4-5-20251001",
-                    "max_tokens": 1,
-                    "messages": [{"role": "user", "content": "hi"}],
-                },
-                timeout=30,
-            )
-
-            headers = response.headers
+            log = self.log_manager.get_usage()
             info = RateLimitInfo(
-                requests_limit=int(headers.get(HEADER_REQUESTS_LIMIT, 0)),
-                requests_remaining=int(headers.get(HEADER_REQUESTS_REMAINING, 0)),
-                requests_reset=headers.get(HEADER_REQUESTS_RESET, ""),
-                tokens_limit=int(headers.get(HEADER_TOKENS_LIMIT, 0)),
-                tokens_remaining=int(headers.get(HEADER_TOKENS_REMAINING, 0)),
-                tokens_reset=headers.get(HEADER_TOKENS_RESET, ""),
-                input_tokens_limit=int(headers.get(HEADER_INPUT_TOKENS_LIMIT, 0)),
-                input_tokens_remaining=int(
-                    headers.get(HEADER_INPUT_TOKENS_REMAINING, 0)
-                ),
-                input_tokens_reset=headers.get(HEADER_INPUT_TOKENS_RESET, ""),
-                output_tokens_limit=int(headers.get(HEADER_OUTPUT_TOKENS_LIMIT, 0)),
-                output_tokens_remaining=int(
-                    headers.get(HEADER_OUTPUT_TOKENS_REMAINING, 0)
-                ),
-                output_tokens_reset=headers.get(HEADER_OUTPUT_TOKENS_RESET, ""),
+                requests_limit=log.requests_limit,
+                requests_remaining=log.requests_remaining,
+                requests_reset=log.reset_time,
+                tokens_limit=log.total_tokens_limit,
+                tokens_remaining=log.tokens_remaining,
+                tokens_reset=log.reset_time,
+                input_tokens_limit=log.input_tokens_limit,
+                input_tokens_remaining=log.input_tokens_remaining,
+                input_tokens_reset=log.reset_time,
+                output_tokens_limit=log.output_tokens_limit,
+                output_tokens_remaining=log.output_tokens_remaining,
+                output_tokens_reset=log.reset_time,
             )
             return info
-
         except Exception:
             return None
+
+    def add_usage(self, input_tokens: int, output_tokens: int, requests: int = 1) -> None:
+        """Record a new API usage entry."""
+        self.log_manager.add_entry(input_tokens, output_tokens, requests)
+
+    def set_limits(self, total_tokens: int = 0, input_tokens: int = 0,
+                   output_tokens: int = 0, requests: int = 0, reset_time: str = "") -> None:
+        """Set rate limits."""
+        self.log_manager.set_limits(total_tokens, input_tokens, output_tokens, requests, reset_time)
+
+    def reset(self) -> None:
+        """Reset all counters."""
+        self.log_manager.reset()

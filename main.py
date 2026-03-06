@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Usage Widget - Main entry point.
 
-A desktop widget to monitor Anthropic Claude API usage and rate limits.
+A desktop widget to monitor local Claude API usage logs.
 Shows usage stats and reset time in the taskbar and system tray.
 """
 

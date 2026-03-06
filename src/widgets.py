@@ -15,15 +15,17 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .api_service import AnthropicAPIService, RateLimitInfo
+from .api_service import LocalLogService, RateLimitInfo
 from .constants import APP_NAME, POLL_INTERVAL_MS
 from .key_manager import delete_api_key, load_api_key, save_api_key
+from pathlib import Path
+from PyQt6.QtWidgets import QFileDialog, QSpinBox
 
 
-class LoginWidget(QWidget):
-    """Login widget for API key input."""
+class LogFileWidget(QWidget):
+    """Widget for selecting local log file."""
 
-    login_success = pyqtSignal(str)  # emits API key on success
+    file_selected = pyqtSignal(str)  # emits log file path on success
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -35,55 +37,67 @@ class LoginWidget(QWidget):
         layout.setSpacing(15)
 
         # Title
-        title = QLabel("Claude API 로그인")
+        title = QLabel("로컬 로그 파일 선택")
         title.setFont(QFont("Segoe UI", 18, QFont.Weight.Bold))
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(title)
 
         # Description
-        desc = QLabel("Anthropic API 키를 입력하세요.\n키는 안전하게 OS 키체인에 저장됩니다.")
+        desc = QLabel("Claude API 사용량을 기록한 JSON 파일을 선택하세요.\n파일이 없으면 새로 생성됩니다.")
         desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         desc.setStyleSheet("color: #666;")
         layout.addWidget(desc)
 
         layout.addSpacing(10)
 
-        # API Key input
-        self.key_input = QLineEdit()
-        self.key_input.setPlaceholderText("sk-ant-api03-...")
-        self.key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key_input.setMinimumHeight(40)
-        self.key_input.setStyleSheet(
-            "QLineEdit { padding: 8px; border: 2px solid #ddd; border-radius: 6px; "
-            "font-size: 14px; } QLineEdit:focus { border-color: #D97706; }"
-        )
-        self.key_input.returnPressed.connect(self._on_login)
-        layout.addWidget(self.key_input)
+        # File path display
+        path_layout = QHBoxLayout()
+        self.file_path_label = QLabel("파일을 선택하세요")
+        self.file_path_label.setStyleSheet("color: #888; padding: 8px; border: 1px solid #ddd; border-radius: 4px;")
+        path_layout.addWidget(self.file_path_label)
+        layout.addLayout(path_layout)
 
-        # Show/Hide toggle
-        toggle_layout = QHBoxLayout()
-        self.show_key_btn = QPushButton("키 표시")
-        self.show_key_btn.setCheckable(True)
-        self.show_key_btn.setStyleSheet(
-            "QPushButton { border: none; color: #D97706; font-size: 12px; }"
-        )
-        self.show_key_btn.toggled.connect(self._toggle_key_visibility)
-        toggle_layout.addStretch()
-        toggle_layout.addWidget(self.show_key_btn)
-        layout.addLayout(toggle_layout)
-
-        # Login button
-        self.login_btn = QPushButton("로그인")
-        self.login_btn.setMinimumHeight(45)
-        self.login_btn.setStyleSheet(
+        # Browse button
+        self.browse_btn = QPushButton("파일 선택")
+        self.browse_btn.setMinimumHeight(40)
+        self.browse_btn.setStyleSheet(
             "QPushButton { background-color: #D97706; color: white; border: none; "
-            "border-radius: 6px; font-size: 16px; font-weight: bold; } "
+            "border-radius: 6px; font-size: 14px; font-weight: bold; } "
             "QPushButton:hover { background-color: #B45309; } "
-            "QPushButton:pressed { background-color: #92400E; } "
-            "QPushButton:disabled { background-color: #ccc; }"
+            "QPushButton:pressed { background-color: #92400E; }"
         )
-        self.login_btn.clicked.connect(self._on_login)
-        layout.addWidget(self.login_btn)
+        self.browse_btn.clicked.connect(self._on_browse)
+        layout.addWidget(self.browse_btn)
+
+        # Or create new
+        or_label = QLabel("또는")
+        or_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        or_label.setStyleSheet("color: #999;")
+        layout.addWidget(or_label)
+
+        # New file creation
+        create_layout = QHBoxLayout()
+        self.file_name_input = QLineEdit()
+        self.file_name_input.setPlaceholderText("파일명 (예: claude_usage.json)")
+        self.file_name_input.setMinimumHeight(35)
+        self.file_name_input.setStyleSheet(
+            "QLineEdit { padding: 8px; border: 1px solid #ddd; border-radius: 4px; "
+            "font-size: 12px; }"
+        )
+        create_layout.addWidget(self.file_name_input)
+        layout.addLayout(create_layout)
+
+        # Create button
+        self.create_btn = QPushButton("새 파일 생성")
+        self.create_btn.setMinimumHeight(40)
+        self.create_btn.setStyleSheet(
+            "QPushButton { background-color: #10B981; color: white; border: none; "
+            "border-radius: 6px; font-size: 14px; font-weight: bold; } "
+            "QPushButton:hover { background-color: #059669; } "
+            "QPushButton:pressed { background-color: #047857; }"
+        )
+        self.create_btn.clicked.connect(self._on_create)
+        layout.addWidget(self.create_btn)
 
         # Status label
         self.status_label = QLabel("")
@@ -92,42 +106,45 @@ class LoginWidget(QWidget):
 
         layout.addStretch()
 
-    def _toggle_key_visibility(self, checked: bool):
-        if checked:
-            self.key_input.setEchoMode(QLineEdit.EchoMode.Normal)
-            self.show_key_btn.setText("키 숨기기")
-        else:
-            self.key_input.setEchoMode(QLineEdit.EchoMode.Password)
-            self.show_key_btn.setText("키 표시")
+    def _on_browse(self):
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "로그 파일 선택",
+            str(Path.home()),
+            "JSON Files (*.json);;All Files (*)"
+        )
+        if file_path:
+            self.file_path_label.setText(file_path)
+            self.file_path_label.setStyleSheet("color: #333; padding: 8px; border: 1px solid #ddd; border-radius: 4px;")
+            self.status_label.setText("")
+            self.selected_path = file_path
 
-    def _on_login(self):
-        api_key = self.key_input.text().strip()
-        if not api_key:
-            self.status_label.setText("API 키를 입력하세요")
+    def _on_create(self):
+        file_name = self.file_name_input.text().strip()
+        if not file_name:
+            self.status_label.setText("파일명을 입력하세요")
             self.status_label.setStyleSheet("color: red;")
             return
 
-        self.login_btn.setEnabled(False)
-        self.status_label.setText("확인 중...")
-        self.status_label.setStyleSheet("color: #666;")
+        if not file_name.endswith('.json'):
+            file_name += '.json'
 
-        # Force UI update
-        from PyQt6.QtCore import QCoreApplication
+        file_path = str(Path.home() / file_name)
+        self.file_path_label.setText(file_path)
+        self.file_path_label.setStyleSheet("color: #333; padding: 8px; border: 1px solid #ddd; border-radius: 4px;")
+        self.status_label.setText("")
+        self.selected_path = file_path
 
-        QCoreApplication.processEvents()
+    def get_selected_path(self) -> Optional[str]:
+        return getattr(self, 'selected_path', None)
 
-        service = AnthropicAPIService(api_key)
-        valid, message = service.validate_key()
-
-        if valid:
-            save_api_key(api_key)
-            self.status_label.setText(message)
-            self.status_label.setStyleSheet("color: green;")
-            self.login_success.emit(api_key)
-        else:
-            self.status_label.setText(message)
+    def on_confirm(self):
+        if not self.get_selected_path():
+            self.status_label.setText("파일을 선택하세요")
             self.status_label.setStyleSheet("color: red;")
-            self.login_btn.setEnabled(True)
+            return False
+        self.file_selected.emit(self.get_selected_path())
+        return True
 
 
 class UsageBar(QFrame):
@@ -184,11 +201,12 @@ class DashboardWidget(QWidget):
 
     logout_requested = pyqtSignal()
 
-    def __init__(self, api_key: str, parent=None):
+    def __init__(self, log_file: str, parent=None):
         super().__init__(parent)
-        self.api_key = api_key
-        self.api_service = AnthropicAPIService(api_key)
+        self.log_file = log_file
+        self.log_service = LocalLogService(log_file)
         self.usage_info: RateLimitInfo | None = None
+        self.poll_interval_minutes = 5  # default 5 minutes
         self._setup_ui()
         self._setup_timer()
         self._refresh_usage()
@@ -213,6 +231,16 @@ class DashboardWidget(QWidget):
         )
         self.refresh_btn.clicked.connect(self._refresh_usage)
         header.addWidget(self.refresh_btn)
+
+        self.interval_btn = QPushButton("⏲ 5분")
+        self.interval_btn.setStyleSheet(
+            "QPushButton { border: 1px solid #666; color: #666; "
+            "border-radius: 4px; padding: 5px 12px; font-size: 12px; } "
+            "QPushButton:hover { background-color: #f0f0f0; }"
+        )
+        self.interval_btn.clicked.connect(self._on_interval_settings)
+        header.addWidget(self.interval_btn)
+
         layout.addLayout(header)
 
         # Connection status
@@ -267,22 +295,23 @@ class DashboardWidget(QWidget):
         sep2.setStyleSheet("color: #E5E7EB;")
         layout.addWidget(sep2)
 
-        # API Key info + Logout
+        # Log file info + Change file
         bottom = QHBoxLayout()
-        key_display = self.api_key[:10] + "•" * 20
-        self.key_label = QLabel(f"API 키: {key_display}")
-        self.key_label.setStyleSheet("color: #888; font-size: 11px;")
-        bottom.addWidget(self.key_label)
+        from pathlib import Path
+        file_name = Path(self.log_file).name
+        self.file_label = QLabel(f"파일: {file_name}")
+        self.file_label.setStyleSheet("color: #888; font-size: 11px;")
+        bottom.addWidget(self.file_label)
         bottom.addStretch()
 
-        logout_btn = QPushButton("로그아웃")
-        logout_btn.setStyleSheet(
+        change_file_btn = QPushButton("파일 변경")
+        change_file_btn.setStyleSheet(
             "QPushButton { border: 1px solid #EF4444; color: #EF4444; "
             "border-radius: 4px; padding: 4px 10px; font-size: 11px; } "
             "QPushButton:hover { background-color: #FEF2F2; }"
         )
-        logout_btn.clicked.connect(self._on_logout)
-        bottom.addWidget(logout_btn)
+        change_file_btn.clicked.connect(self._on_logout)
+        bottom.addWidget(change_file_btn)
         layout.addLayout(bottom)
 
         # Last updated
@@ -296,12 +325,18 @@ class DashboardWidget(QWidget):
     def _setup_timer(self):
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self._refresh_usage)
-        self.poll_timer.start(POLL_INTERVAL_MS)
+        self._update_poll_interval()
 
         # Reset countdown timer (updates every second)
         self.countdown_timer = QTimer(self)
         self.countdown_timer.timeout.connect(self._update_countdown)
         self.countdown_timer.start(1000)
+
+    def _update_poll_interval(self):
+        """Update poll timer with current interval."""
+        interval_ms = self.poll_interval_minutes * 60 * 1000
+        self.poll_timer.start(interval_ms)
+        self.interval_btn.setText(f"⏲ {self.poll_interval_minutes}분")
 
     def _refresh_usage(self):
         self.refresh_btn.setEnabled(False)
@@ -312,14 +347,14 @@ class DashboardWidget(QWidget):
 
         QCoreApplication.processEvents()
 
-        info = self.api_service.fetch_usage()
+        info = self.log_service.fetch_usage()
         if info:
             self.usage_info = info
             self._update_display(info)
-            self.status_label.setText("연결됨")
+            self.status_label.setText("로컬 로그")
             self.status_label.setStyleSheet("color: green; font-size: 12px;")
         else:
-            self.status_label.setText("조회 실패")
+            self.status_label.setText("로그 파일 오류")
             self.status_label.setStyleSheet("color: red; font-size: 12px;")
 
         self.refresh_btn.setEnabled(True)
@@ -342,16 +377,36 @@ class DashboardWidget(QWidget):
         if self.usage_info:
             self.reset_value.setText(self.usage_info.reset_time_remaining())
 
+    def _on_interval_settings(self):
+        """Open dialog to set refresh interval."""
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("새로고침 설정")
+        dialog.setText("자동 새로고침 간격을 설정하세요 (분)")
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
+
+        # Create spinbox for interval input
+        spin_box = QSpinBox()
+        spin_box.setMinimum(1)
+        spin_box.setMaximum(120)
+        spin_box.setValue(self.poll_interval_minutes)
+        spin_box.setStyleSheet("QSpinBox { padding: 5px; border: 1px solid #ddd; border-radius: 4px; }")
+
+        dialog.layout().insertWidget(0, spin_box)
+        dialog.resize(300, 150)
+
+        if dialog.exec() == QMessageBox.StandardButton.Ok:
+            self.poll_interval_minutes = spin_box.value()
+            self._update_poll_interval()
+
     def _on_logout(self):
         reply = QMessageBox.question(
             self,
-            "로그아웃",
-            "로그아웃하시겠습니까?\nAPI 키가 삭제됩니다.",
+            "파일 변경",
+            "다른 로그 파일을 선택하시겠습니까?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
-            delete_api_key()
             self.poll_timer.stop()
             self.countdown_timer.stop()
             self.logout_requested.emit()
@@ -370,12 +425,8 @@ class MainWindow(QMainWindow):
         self._center_window()
         self._apply_style()
 
-        # Try auto-login with saved key
-        saved_key = load_api_key()
-        if saved_key:
-            self._show_dashboard(saved_key)
-        else:
-            self._show_login()
+        # Show log file selection
+        self._show_file_selection()
 
     def _center_window(self):
         from PyQt6.QtGui import QGuiApplication
@@ -393,15 +444,43 @@ class MainWindow(QMainWindow):
             "QWidget { font-family: 'Segoe UI', 'Malgun Gothic', sans-serif; }"
         )
 
-    def _show_login(self):
+    def _show_file_selection(self):
         self.setWindowTitle(APP_NAME)
-        login = LoginWidget()
-        login.login_success.connect(self._show_dashboard)
-        self.setCentralWidget(login)
+        log_file_widget = LogFileWidget()
+        log_file_widget.file_selected.connect(self._show_dashboard)
 
-    def _show_dashboard(self, api_key: str):
-        dashboard = DashboardWidget(api_key)
-        dashboard.logout_requested.connect(self._show_login)
+        # Add confirm button functionality
+        from PyQt6.QtWidgets import QVBoxLayout
+        old_layout = log_file_widget.layout()
+
+        # Override file_selected signal to check if path is set
+        def on_file_selected_wrapper():
+            if log_file_widget.on_confirm():
+                pass
+
+        log_file_widget.file_selected.connect(self._show_dashboard)
+        self.setCentralWidget(log_file_widget)
+
+        # Add confirm button
+        confirm_btn = QPushButton("확인")
+        confirm_btn.setMinimumHeight(45)
+        confirm_btn.setStyleSheet(
+            "QPushButton { background-color: #D97706; color: white; border: none; "
+            "border-radius: 6px; font-size: 14px; font-weight: bold; } "
+            "QPushButton:hover { background-color: #B45309; } "
+            "QPushButton:pressed { background-color: #92400E; }"
+        )
+
+        def on_confirm_clicked():
+            if log_file_widget.on_confirm():
+                pass
+
+        confirm_btn.clicked.connect(on_confirm_clicked)
+        old_layout.insertWidget(old_layout.count() - 1, confirm_btn)
+
+    def _show_dashboard(self, log_file: str):
+        dashboard = DashboardWidget(log_file)
+        dashboard.logout_requested.connect(self._show_file_selection)
         self.setCentralWidget(dashboard)
 
     def closeEvent(self, event):
